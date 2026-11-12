@@ -1,0 +1,11 @@
+{
+  "id": "talkie",
+  "name": "Talkie",
+  "repo": "its-ash/talkie",
+  "package": "com.itsash.talkie",
+  "tagline": "Push-to-talk walkie-talkie between phones on the same Wi-Fi. No internet, no account.",
+  "description": "Talkie turns phones on the same Wi-Fi, or on one phone's hotspot, into walkie-talkies. Pick a channel from 1 to 16, add an optional private code, then hold the big button (or press volume-down) to talk. Everyone on the channel hears you, you see who is online and who is talking, and only one person talks at a time. Talkie keeps listening in the background with a notification. Voice stays on your local network: no internet, no account, no server.",
+  "category": "Communication",
+  "icon": "assets/icon/logo-1024.png",
+  "homepage": "https://talkie.itsash.in/"
+}
