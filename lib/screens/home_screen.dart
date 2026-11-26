@@ -35,6 +35,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _lifecycle.dispose();
     store.removeListener(_onStore);
+    store.stop();
     super.dispose();
   }
 
@@ -45,6 +46,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _openSettings() async {
     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => SettingsScreen(store: store)));
+    if (!mounted) return;
     store.refresh();
   }
 

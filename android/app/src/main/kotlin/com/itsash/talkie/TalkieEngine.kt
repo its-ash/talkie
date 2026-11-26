@@ -51,9 +51,12 @@ class TalkieEngine(
     private val tones = ConcurrentLinkedQueue<ByteArray>()
     private val audioSeq = AtomicInteger(0)
     private val ctrlSeq = AtomicInteger(0)
+    private val talkGen = AtomicInteger(0)
 
     @Volatile private var running = false
     @Volatile private var talking = false
+    @Volatile private var micThread: Thread? = null
+    @Volatile private var playTrack: AudioTrack? = null
     @Volatile private var rx: MulticastSocket? = null
     @Volatile private var lan: Lan? = null
     @Volatile private var error: String? = null
@@ -85,7 +88,11 @@ class TalkieEngine(
         stopTalking()
         running = false
         closeRx()
+        val mic = micThread
+        micThread = null
+        mic?.interrupt()
         threads.forEach { it.interrupt() }
+        if (mic != null && mic !== Thread.currentThread()) runCatching { mic.join(800) }
         threads.forEach { runCatching { it.join(800) } }
         threads.clear()
         releaseLocks()
@@ -100,6 +107,7 @@ class TalkieEngine(
     fun applyConfig() {
         val changed = channel != prefs.channel || room != Room.codeHash(prefs.code)
         name = prefs.name
+        playTrack?.let(::applyOutputRoute)
         if (changed) {
             stopTalking()
             channel = prefs.channel
@@ -164,6 +172,7 @@ class TalkieEngine(
         if (talking) return null
         if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return "no_mic"
         if (rx == null) return "no_network"
+        micThread?.let { if (it.isAlive && it !== Thread.currentThread()) runCatching { it.join(300) } }
         synchronized(lock) {
             if (!floor.requestSelf(now())) {
                 tones.add(Tone.busy())
@@ -175,10 +184,13 @@ class TalkieEngine(
             synchronized(lock) { floor.releaseSelf() }
             return "mic_service"
         }
+        val myGen = talkGen.incrementAndGet()
         talking = true
         error = null
         lastTalkStart = now()
-        Thread(::captureLoop, "talkie-mic").start()
+        val t = Thread({ captureLoop(myGen) }, "talkie-mic")
+        micThread = t
+        t.start()
         onChange()
         return null
     }
@@ -188,7 +200,7 @@ class TalkieEngine(
         talking = false // the capture loop ends, sends TALK_END and releases the microphone type
     }
 
-    private fun captureLoop() {
+    private fun captureLoop(myGen: Int) {
         val minBuf = AudioRecord.getMinBufferSize(Wire.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         var rec: AudioRecord? = null
         var aec: AcousticEchoCanceler? = null
@@ -213,9 +225,9 @@ class TalkieEngine(
             rec.startRecording()
             repeat(2) { send(PacketCodec.talkStart(ch, rm, selfId, audioSeq.getAndIncrement() and 0xFFFF)) }
             val frame = ByteArray(Wire.FRAME_BYTES)
-            while (talking && running && now() - lastTalkStart < MAX_TALK_MS) {
+            while (talking && running && talkGen.get() == myGen && now() - lastTalkStart < MAX_TALK_MS) {
                 var got = 0
-                while (got < frame.size && talking) {
+                while (got < frame.size && talking && talkGen.get() == myGen) {
                     val n = rec.read(frame, got, frame.size - got)
                     if (n <= 0) throw IOException("audio_in")
                     got += n
@@ -225,18 +237,21 @@ class TalkieEngine(
                 synchronized(lock) { floor.touchSelf(now()) }
             }
         } catch (e: Exception) {
-            error = if (e.message == "audio_in") "audio_in" else "mic_failed"
+            if (talkGen.get() == myGen) error = if (e.message == "audio_in") "audio_in" else "mic_failed"
         } finally {
-            talking = false
             runCatching { rec?.stop() }
             aec?.release()
             ns?.release()
             agc?.release()
             rec?.release()
             repeat(3) { send(PacketCodec.talkEnd(ch, rm, selfId, audioSeq.getAndIncrement() and 0xFFFF, roger)) }
-            synchronized(lock) { floor.releaseSelf() }
             if (roger) tones.add(Tone.roger())
-            microphoneType(false)
+            if (talkGen.get() == myGen) {
+                talking = false
+                synchronized(lock) { floor.releaseSelf() }
+                if (running) microphoneType(false)
+            }
+            if (micThread === Thread.currentThread()) micThread = null
             onChange()
         }
     }
@@ -258,8 +273,9 @@ class TalkieEngine(
 
     private fun openRx(): MulticastSocket? {
         val l = Net.findLan() ?: return null
+        var s: MulticastSocket? = null
         return try {
-            val s = MulticastSocket(null as java.net.SocketAddress?)
+            s = MulticastSocket(null as java.net.SocketAddress?)
             s.reuseAddress = true
             s.bind(InetSocketAddress(Wire.PORT))
             s.soTimeout = 500
@@ -271,6 +287,7 @@ class TalkieEngine(
             rx = s
             s
         } catch (_: Exception) {
+            runCatching { s?.close() }
             null
         }
     }
@@ -404,10 +421,16 @@ class TalkieEngine(
             .setTransferMode(AudioTrack.MODE_STREAM)
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
-        if (prefs.speaker) preferSpeaker(track)
+        applyOutputRoute(track)
         track
     } catch (_: Exception) {
         null
+    }
+
+    private fun applyOutputRoute(track: AudioTrack) {
+        runCatching {
+            if (prefs.speaker) preferSpeaker(track) else track.setPreferredDevice(null)
+        }
     }
 
     /** Use the loudspeaker unless a headset or Bluetooth device is connected. */
@@ -422,7 +445,10 @@ class TalkieEngine(
                 else -> false
             }
         }
-        if (external) return
+        if (external) {
+            track.setPreferredDevice(null)
+            return
+        }
         outs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }?.let { track.setPreferredDevice(it) }
     }
 
@@ -433,6 +459,7 @@ class TalkieEngine(
             onChange()
             return
         }
+        playTrack = track
         val silence = ByteArray(Wire.FRAME_BYTES)
         try {
             track.play()
@@ -457,6 +484,7 @@ class TalkieEngine(
             }
         } catch (_: Exception) {
         } finally {
+            playTrack = null
             runCatching { track.stop() }
             track.release()
         }

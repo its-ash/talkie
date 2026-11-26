@@ -65,7 +65,10 @@ class TalkieStore extends ChangeNotifier {
     final r = await _platform.ptt(down: down);
     if (_disposed) return;
     if (!r.ok && r.error != null) {
-      if (r.error == 'no_mic') await _platform.openPermission('mic');
+      if (r.error == 'no_mic') {
+        await _platform.openPermission('mic');
+        if (_disposed) return;
+      }
       _message = errorText(r.error!);
       notifyListeners();
     }
