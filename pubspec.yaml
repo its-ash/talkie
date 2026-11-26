@@ -1,7 +1,7 @@
 name: talkie
 description: "Talkie: push-to-talk walkie-talkie between phones on the same Wi-Fi. No internet, no account."
 publish_to: 'none'
-version: 1.0.2+3
+version: 1.0.3+4
 
 environment:
   sdk: ^3.12.2
